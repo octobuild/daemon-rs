@@ -118,14 +118,24 @@ fn guard_compare_and_swap(
 fn daemon_service(daemon: &mut DaemonStatic) -> Result<(), Error> {
     unsafe {
         let service_name = service_name(&daemon.name);
-        let service_table: &[*const SERVICE_TABLE_ENTRYW] = &[
-            &SERVICE_TABLE_ENTRYW {
+        // The table must be an array of SERVICE_TABLE_ENTRYW whose last entry
+        // has both members NULL. Callers scan it with
+        //     while (servent[i].lpServiceName && servent[i].lpServiceProc) i++
+        // and then read wcslen(servent[i].lpServiceName) for every entry they
+        // counted, so passing a pointer to a single entry (or a table whose
+        // terminator is a NULL *pointer* rather than a NULL-filled entry)
+        // makes the callee read past the end and hand garbage to wcslen.
+        let service_table = [
+            SERVICE_TABLE_ENTRYW {
                 lpServiceName: service_name.as_ptr(),
                 lpServiceProc: Some(service_main),
             },
-            ptr::null(),
+            SERVICE_TABLE_ENTRYW {
+                lpServiceName: ptr::null(),
+                lpServiceProc: None,
+            },
         ];
-        match StartServiceCtrlDispatcherW(*service_table.as_ptr()) {
+        match StartServiceCtrlDispatcherW(service_table.as_ptr()) {
             0 => daemon_console(daemon),
             _ => Ok(()),
         }
