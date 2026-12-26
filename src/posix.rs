@@ -24,11 +24,18 @@ struct DaemonStatic {
 
 trait DaemonFunc {
     fn exec(&mut self) -> Result<(), Error>;
+    // The POSIX path has no signal source, so these stay only to keep the two
+    // platform implementations symmetric.
+    #[allow(dead_code)]
     fn send(&mut self, state: State) -> Result<(), Error>;
+    #[allow(dead_code)]
     fn take_tx(&mut self) -> Option<Sender<State>>;
 }
 
 struct DaemonFuncHolder<F: FnOnce(Receiver<State>)> {
+    // Held only to keep the sending end of the channel alive: dropping it
+    // would end the worker's rx.iter() immediately.
+    #[allow(dead_code)]
     tx: Option<Sender<State>>,
     func: Option<(F, Receiver<State>)>,
 }

@@ -34,7 +34,7 @@ macro_rules! declare_singleton {
     ($name:ident, $t:ty, $init:expr) => {
         fn $name() -> $crate::singleton::SingletonHolder<$t> {
             static mut SINGLETON: *const $crate::singleton::SingletonHolder<$t> =
-                0 as *const $crate::singleton::SingletonHolder<$t>;
+                ::std::ptr::null();
             static ONCE: ::std::sync::Once = ::std::sync::Once::new();
 
             unsafe {
@@ -44,7 +44,8 @@ macro_rules! declare_singleton {
                     ));
 
                     // Put it in the heap so it can outlive this call
-                    SINGLETON = ::std::mem::transmute(Box::new(singleton));
+                    SINGLETON =
+                        ::std::boxed::Box::into_raw(::std::boxed::Box::new(singleton)) as *const _;
 
                     // TODO: Make sure to free heap memory at exit
                 });
@@ -60,9 +61,6 @@ mod test {
     fn smoke_test() {
         declare_singleton!(simple_singleton, u32, 0);
         let simple = simple_singleton();
-        match simple.lock() {
-            Ok(_) => {}
-            Err(_) => {}
-        };
+        let _guard = simple.lock();
     }
 }

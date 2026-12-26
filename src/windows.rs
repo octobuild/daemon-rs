@@ -1,6 +1,6 @@
 use super::daemon::*;
 
-use std::io::{Error, ErrorKind};
+use std::io::Error;
 use std::ptr;
 use std::sync::mpsc::channel;
 use std::sync::mpsc::Receiver;
@@ -15,7 +15,7 @@ declare_singleton!(
     singleton,
     DaemonHolder,
     DaemonHolder {
-        holder: 0 as *mut DaemonStatic
+        holder: ptr::null_mut()
     }
 );
 
@@ -31,6 +31,9 @@ struct DaemonStatic {
 
 trait DaemonFunc {
     fn exec(&mut self) -> Result<(), Error>;
+    // The handlers below take the sender out with take_tx and send on it
+    // directly, so this convenience wrapper is unused.
+    #[allow(dead_code)]
     fn send(&mut self, state: State) -> Result<(), Error>;
     fn take_tx(&mut self) -> Option<Sender<State>>;
 }
@@ -47,10 +50,7 @@ impl<F: FnOnce(Receiver<State>)> DaemonFunc for DaemonFuncHolder<F> {
                 func(rx);
                 Ok(())
             }
-            None => Err(Error::new(
-                ErrorKind::Other,
-                "INTERNAL ERROR: Can't unwrap daemon function",
-            )),
+            None => Err(Error::other("INTERNAL ERROR: Can't unwrap daemon function")),
         }
     }
 
@@ -58,9 +58,9 @@ impl<F: FnOnce(Receiver<State>)> DaemonFunc for DaemonFuncHolder<F> {
         match self.tx {
             Some(ref tx) => match tx.send(state) {
                 Ok(()) => Ok(()),
-                Err(e) => Err(Error::new(ErrorKind::Other, e)),
+                Err(e) => Err(Error::other(e)),
             },
-            None => Err(Error::new(ErrorKind::Other, "Service is already exited")),
+            None => Err(Error::other("Service is already exited")),
         }
     }
 
@@ -105,10 +105,7 @@ fn guard_compare_and_swap(
 ) -> Result<(), Error> {
     daemon_wrapper(|daemon_static: &mut DaemonHolder| -> Result<(), Error> {
         if daemon_static.holder != old_value {
-            return Err(Error::new(
-                ErrorKind::Other,
-                "This function is not reentrant.",
-            ));
+            return Err(Error::other("This function is not reentrant."));
         }
         daemon_static.holder = new_value;
         Ok(())
@@ -143,11 +140,10 @@ fn daemon_service(daemon: &mut DaemonStatic) -> Result<(), Error> {
 }
 
 unsafe fn daemon_console(daemon: &mut DaemonStatic) -> Result<(), Error> {
-    let result;
     if SetConsoleCtrlHandler(Some(console_handler), TRUE) == FALSE {
         return Err(Error::last_os_error());
     }
-    result = daemon.holder.exec();
+    let result = daemon.holder.exec();
     if SetConsoleCtrlHandler(Some(console_handler), FALSE) == FALSE {
         return Err(Error::last_os_error());
     }
@@ -215,19 +211,15 @@ unsafe extern "system" fn service_handler(
 ) -> DWORD {
     daemon_wrapper(|daemon_static: &mut DaemonHolder| {
         let daemon = &mut *daemon_static.holder;
-        match dw_control {
-            SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => match daemon.holder.take_tx() {
-                Some(ref tx) => {
-                    SetServiceStatus(
-                        daemon.handle,
-                        &mut create_service_status(SERVICE_STOP_PENDING),
-                    );
-                    let _ = tx.send(State::Stop);
-                }
-                None => {}
-            },
-            _ => {}
-        };
+        if matches!(dw_control, SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN) {
+            if let Some(ref tx) = daemon.holder.take_tx() {
+                SetServiceStatus(
+                    daemon.handle,
+                    &mut create_service_status(SERVICE_STOP_PENDING),
+                );
+                let _ = tx.send(State::Stop);
+            }
+        }
     });
     0
 }
@@ -250,5 +242,5 @@ unsafe extern "system" fn console_handler(_: DWORD) -> BOOL {
 }
 
 fn daemon_null() -> *mut DaemonStatic {
-    0 as *mut DaemonStatic
+    ptr::null_mut()
 }
